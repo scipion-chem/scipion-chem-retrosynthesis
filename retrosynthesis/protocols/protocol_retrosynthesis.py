@@ -314,10 +314,41 @@ class ProtChemAiZynthFinder(EMProtocol):
         jsonPath= os.path.abspath(self._getExtraPath("output.json"))
         args = '{} {}'.format(jsonPath, outDir)
         scriptPath=Plugin.getScriptsPath()
-        Plugin.runScript(self, "retrosynthesis_script.py" ,args, env=AIZYNTHFINDER_DIC,cwd=None, scriptDir=scriptPath)
+        Plugin.runScript(
+            self,
+            "retrosynthesis_script.py",
+            args,
+            env=AIZYNTHFINDER_DIC,
+            cwd=None,
+            scriptDir=scriptPath
+        )
+        export_dir = os.path.abspath(
+            self._getExtraPath("route_exports")
+        )
+        os.makedirs(export_dir, exist_ok=True)
+        export_args = (
+            '--input "{}" '
+            '--output-directory "{}"'
+        ).format(
+            jsonPath,
+            export_dir
+        )
+
+        Plugin.runScript(
+            self,
+            "export_aizynth_routes.py",
+            export_args,
+            env=AIZYNTHFINDER_DIC,
+            cwd=export_dir,
+            scriptDir=scriptPath
+        )
+        print("\nAiZynthFinder route exports saved:")
+        print(export_dir)
+
         cleanPath(fnJson)
 
     def createOutputStep(self):
+
         file_path = self._getExtraPath("output.json")
 
         try:
@@ -330,13 +361,20 @@ class ProtChemAiZynthFinder(EMProtocol):
             raise Exception("AiZynthFinder output.json was not found.")
 
         except (KeyError, IndexError) as e:
-            raise Exception("Could not find retrosynthesis routes in output.json: {}".format(e))
+            raise Exception(
+                "Could not find retrosynthesis routes in output.json: {}".format(e)
+            )
 
-        # Collect terminal precursor molecules from one route.
+        # ---------------------------------------------------------
+        # Extract terminal precursor molecules from a route.
+        # ---------------------------------------------------------
+
         def getTerminalPrecursors(node):
+
             precursors = []
 
             if node.get('type') == 'mol':
+
                 children = node.get('children', [])
 
                 # A molecule without children is a terminal precursor.
@@ -352,12 +390,51 @@ class ProtChemAiZynthFinder(EMProtocol):
 
             return precursors
 
+        # ---------------------------------------------------------
+        # Extract intermediate molecules from a route.
+        # ---------------------------------------------------------
+
+        def getIntermediateMolecules(node, is_root=True):
+
+            intermediates = []
+
+            if node.get('type') == 'mol':
+
+                children = node.get('children', [])
+
+                # Exclude the original target and terminal precursors.
+                # Intermediates are expanded molecule nodes.
+                if not is_root and children:
+                    intermediates.append({
+                        'smiles': node.get('smiles'),
+                        'in_stock': node.get('in_stock', False)
+                    })
+
+            # Continue traversing the route tree.
+            for child in node.get('children', []):
+                intermediates.extend(
+                    getIntermediateMolecules(child, is_root=False)
+                )
+
+            return intermediates
+
+        # ---------------------------------------------------------
+        # Initialize output containers.
+        # ---------------------------------------------------------
+
         route_outputs = {}
         routes_summary = []
 
+        # ---------------------------------------------------------
+        # Process each retrosynthesis route independently.
+        # ---------------------------------------------------------
+
         for route_idx, route in enumerate(trees_info, start=1):
 
-            # Get terminal precursors belonging ONLY to this route.
+            # =====================================================
+            # 1. EXTRACT TERMINAL PRECURSORS
+            # =====================================================
+
             precursors = getTerminalPrecursors(route)
 
             # Remove entries without a SMILES.
@@ -366,10 +443,34 @@ class ProtChemAiZynthFinder(EMProtocol):
             ]
 
             if not precursors:
-                print("Route {} has no terminal precursors.".format(route_idx))
+                print(
+                    "Route {} has no terminal precursors.".format(route_idx)
+                )
                 continue
 
-            # Route-level information from AiZynthFinder.
+            # =====================================================
+            # 2. EXTRACT INTERMEDIATE MOLECULES
+            # =====================================================
+
+            intermediates = getIntermediateMolecules(route)
+
+            # Remove entries without a SMILES.
+            intermediates = [
+                mol for mol in intermediates if mol['smiles']
+            ]
+
+            # Remove duplicate SMILES within the route.
+            unique_intermediates = {}
+
+            for mol in intermediates:
+                unique_intermediates[mol['smiles']] = mol
+
+            intermediates = list(unique_intermediates.values())
+
+            # =====================================================
+            # 3. ROUTE INFORMATION
+            # =====================================================
+
             scores = route.get('scores', {})
             metadata = route.get('metadata', {})
 
@@ -381,33 +482,61 @@ class ProtChemAiZynthFinder(EMProtocol):
                 1 for p in precursors if p['in_stock']
             )
 
-            precursors_not_in_stock = len(precursors) - precursors_in_stock
+            precursors_not_in_stock = (
+                    len(precursors) - precursors_in_stock
+            )
 
-            # Save route information for JSON and CSV summaries.
+            intermediates_in_stock = sum(
+                1 for mol in intermediates if mol['in_stock']
+            )
+
+            # =====================================================
+            # 4. SAVE ROUTE INFORMATION
+            # =====================================================
+
             route_info = {
                 'route': route_idx,
                 'solved': is_solved,
                 'score': score,
                 'reactions': number_of_reactions,
+
                 'precursors': len(precursors),
                 'precursors_in_stock': precursors_in_stock,
                 'precursors_not_in_stock': precursors_not_in_stock,
+
                 'precursor_smiles': [
                     p['smiles'] for p in precursors
+                ],
+
+                'intermediates': len(intermediates),
+                'intermediates_in_stock': intermediates_in_stock,
+
+                'intermediate_smiles': [
+                    mol['smiles'] for mol in intermediates
                 ]
             }
 
             routes_summary.append(route_info)
 
-            print("\n================ ROUTE {} ================".format(route_idx))
+            print(
+                "\n================ ROUTE {} ================".format(route_idx)
+            )
+
             print("Solved: {}".format(is_solved))
             print("Score: {}".format(score))
             print("Number of reactions: {}".format(number_of_reactions))
-            print("Number of terminal precursors: {}".format(len(precursors)))
+
+            print("Terminal precursors: {}".format(len(precursors)))
             print("Precursors in stock: {}".format(precursors_in_stock))
             print("Precursors not in stock: {}".format(precursors_not_in_stock))
 
-            # Create a separate SetOfSmallMolecules for this route.
+            print("Intermediate molecules: {}".format(len(intermediates)))
+            print("Intermediates in stock: {}".format(intermediates_in_stock))
+
+            # =====================================================
+            # 5. GENERATE TERMINAL PRECURSOR MOLECULE SET
+            # =====================================================
+
             outputRoute = SetOfSmallMolecules().create(
                 outputPath=self._getPath(),
                 suffix='Route{}'.format(route_idx)
@@ -418,7 +547,6 @@ class ProtChemAiZynthFinder(EMProtocol):
                 smile = precursor['smiles']
                 in_stock = precursor['in_stock']
 
-                # Generate a unique SDF filename for this route and precursor.
                 file_name = "Route{}_Precursor{}".format(
                     route_idx, precursor_idx
                 )
@@ -433,15 +561,13 @@ class ProtChemAiZynthFinder(EMProtocol):
                     smile, outDir, file_name
                 )
 
-                scriptPath = Plugin.getScriptsPath()
-
                 Plugin.runScript(
                     self,
                     "convert_smiles_to_sdf_script.py",
                     args,
                     env=AIZYNTHFINDER_DIC,
                     cwd=None,
-                    scriptDir=scriptPath
+                    scriptDir=Plugin.getScriptsPath()
                 )
 
                 # Retrieve molecule name from PubChem.
@@ -460,6 +586,7 @@ class ProtChemAiZynthFinder(EMProtocol):
                 )
 
                 smallMolecule.setMolName(display_name)
+
                 outputRoute.append(smallMolecule)
 
                 print(
@@ -473,26 +600,104 @@ class ProtChemAiZynthFinder(EMProtocol):
 
             outputRoute.updateMolClass()
 
-            # Register this route as an independent protocol output.
+            # Register terminal precursor output.
             route_name = 'outputRoute{}'.format(route_idx)
+
             route_outputs[route_name] = outputRoute
+
+            # =====================================================
+            # 6. GENERATE INTERMEDIATE MOLECULE SET
+            # =====================================================
+
+            outputIntermediates = SetOfSmallMolecules().create(
+                outputPath=self._getPath(),
+                suffix='Route{}Intermediates'.format(route_idx)
+            )
+
+            for intermediate_idx, intermediate in enumerate(
+                    intermediates, start=1
+            ):
+
+                smile = intermediate['smiles']
+
+                file_name = "Route{}_Intermediate{}".format(
+                    route_idx, intermediate_idx
+                )
+
+                sdf_filename = os.path.abspath(
+                    self._getExtraPath(file_name + ".sdf")
+                )
+
+                outDir = os.path.abspath(self._getExtraPath())
+
+                args = '--smiles "{}" --output-directory "{}" --filename "{}"'.format(
+                    smile, outDir, file_name
+                )
+
+                Plugin.runScript(
+                    self,
+                    "convert_smiles_to_sdf_script.py",
+                    args,
+                    env=AIZYNTHFINDER_DIC,
+                    cwd=None,
+                    scriptDir=Plugin.getScriptsPath()
+                )
+
+                # Retrieve molecule name from PubChem.
+                cid, link = self.getCIDFromSmiles(smile)
+                name = self.getMainNameFromCID(cid)
+
+                if name:
+                    name = name.lower()
+                else:
+                    name = smile
+
+                display_name = self.getSafeMoleculeName(name)
+
+                smallMolecule = SmallMolecule(
+                    smallMolFilename=sdf_filename
+                )
+
+                smallMolecule.setMolName(display_name)
+
+                outputIntermediates.append(smallMolecule)
+
+                print(
+                    "Intermediate {}: {} | {} | SMILES: {}".format(
+                        intermediate_idx,
+                        display_name,
+                        link,
+                        smile
+                    )
+                )
+
+            outputIntermediates.updateMolClass()
+
+            # Register intermediate output.
+            intermediate_name = 'outputRoute{}Intermediates'.format(route_idx)
+
+            route_outputs[intermediate_name] = outputIntermediates
+
+        # =========================================================
+        # 7. REGISTER ALL OUTPUTS
+        # =========================================================
 
         if not route_outputs:
             raise Exception(
                 "No retrosynthesis routes with terminal precursors were found."
             )
 
-        # Register all route outputs.
         self._defineOutputs(**route_outputs)
 
-        # Save route statistics.
+        # =========================================================
+        # 8. SAVE ROUTE STATISTICS
+        # =========================================================
+
         self.saveRoutesSummary(routes_summary)
 
         print("\nRoute summary saved:")
         print(self._getExtraPath("routes_summary.json"))
         print(self._getPath("routes_summary.csv"))
-
-
     
     def getCIDFromSmiles(self, smi):
         url = "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/smiles/%s/cids/TXT" % smi
