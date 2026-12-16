@@ -1,45 +1,17 @@
 # -*- coding: utf-8 -*-
 
-"""
-Export AiZynthFinder retrosynthesis routes.
-
-Outputs per route:
-    RouteN.png
-    RouteN.sdf
-    RouteN_Reaction1.rxn
-    RouteN_Reaction2.rxn
-    ...
-    RouteN_reactions.csv
-
-The script must be executed in the AiZynthFinder environment.
-"""
-
-import os
-import sys
 import csv
 import json
 import argparse
 import traceback
 
 from pathlib import Path
-
 from rdkit import Chem
 from rdkit.Chem import rdChemReactions
-
 from aizynthfinder.reactiontree import ReactionTree
 
 
-# =============================================================
-# MOLECULE EXTRACTION
-# =============================================================
-
-def extract_molecules(node, output=None, depth=0, is_root=True):
-    """
-    Extract all molecule nodes from a retrosynthesis route.
-
-    Each occurrence is retained, including repeated molecules
-    at different positions in the route.
-    """
+def extractMolecules(node, output=None, depth=0, isRoot=True):
 
     if output is None:
         output = []
@@ -48,7 +20,7 @@ def extract_molecules(node, output=None, depth=0, is_root=True):
 
         children = node.get('children', [])
 
-        if is_root:
+        if isRoot:
             role = 'target'
         elif children:
             role = 'intermediate'
@@ -64,34 +36,25 @@ def extract_molecules(node, output=None, depth=0, is_root=True):
 
     for child in node.get('children', []):
 
-        next_depth = depth
+        nextDepth = depth + 1 if node.get('type') == 'reaction' else depth
 
-        if node.get('type') == 'reaction':
-            next_depth = depth + 1
-
-        extract_molecules(
+        extractMolecules(
             child,
             output=output,
-            depth=next_depth,
-            is_root=False
+            depth=nextDepth,
+            isRoot=False
         )
 
     return output
 
 
-# =============================================================
-# SAVE ALL MOLECULES AS SDF
-# =============================================================
+def exportSDF(molecules, outputFile, routeIdx):
 
-def export_sdf(molecules, output_file, route_idx):
-
-    writer = Chem.SDWriter(str(output_file))
-
+    writer = Chem.SDWriter(str(outputFile))
     exported = 0
     failed = 0
 
     try:
-
         for idx, molecule in enumerate(molecules, start=1):
 
             smiles = molecule.get('smiles')
@@ -103,33 +66,22 @@ def export_sdf(molecules, output_file, route_idx):
             mol = Chem.MolFromSmiles(smiles)
 
             if mol is None:
-                print(
-                    "WARNING: Could not parse molecule SMILES: {}".format(
-                        smiles
-                    )
-                )
+                print("WARNING: Could not parse SMILES: {}".format(smiles))
                 failed += 1
                 continue
 
-            # Molecule identification.
             mol.SetProp(
                 '_Name',
-                'Route{}_{}_{}'.format(
-                    route_idx,
-                    molecule['role'],
-                    idx
-                )
+                'Route{}_{}_{}'.format(routeIdx, molecule['role'], idx)
             )
 
-            # Route information.
-            mol.SetProp('Route', str(route_idx))
+            mol.SetProp('Route', str(routeIdx))
             mol.SetProp('Role', molecule['role'])
             mol.SetProp('Depth', str(molecule['depth']))
             mol.SetProp('InStock', str(molecule['in_stock']))
             mol.SetProp('SMILES', smiles)
 
             writer.write(mol)
-
             exported += 1
 
     finally:
@@ -137,102 +89,14 @@ def export_sdf(molecules, output_file, route_idx):
 
     print(
         "SDF exported: {} molecules ({} failed) -> {}".format(
-            exported,
-            failed,
-            output_file
+            exported, failed, outputFile
         )
     )
 
     return exported
 
 
-# =============================================================
-# EXTRACT INDIVIDUAL REACTIONS
-# =============================================================
-
-def extract_reactions(node, reactions=None, depth=1):
-
-    """
-    Extract reactions from the retrosynthesis tree.
-
-    AiZynthFinder stores reaction nodes between molecule nodes.
-
-    The mapped reaction SMILES are normally stored in:
-
-        metadata.mapped_reaction_smiles
-
-    AiZynthFinder stores these in retrosynthetic direction:
-
-        product >> reactants
-
-    They are reversed here to obtain:
-
-        reactants >> product
-    """
-
-    if reactions is None:
-        reactions = []
-
-    if node.get('type') == 'mol':
-
-        for child in node.get('children', []):
-
-            extract_reactions(
-                child,
-                reactions=reactions,
-                depth=depth
-            )
-
-    elif node.get('type') == 'reaction':
-
-        metadata = node.get('metadata', {})
-
-        mapped_smiles = metadata.get(
-            'mapped_reaction_smiles'
-        )
-
-        reaction_info = {
-            'depth': depth,
-            'mapped_reaction_smiles': mapped_smiles,
-            'retro_smiles': node.get('smiles'),
-            'reactants': [],
-            'products': [],
-            'forward_smiles': None
-        }
-
-        # Obtain reactants from child molecule nodes.
-        for child in node.get('children', []):
-
-            if child.get('type') == 'mol':
-
-                smiles = child.get('smiles')
-
-                if smiles:
-                    reaction_info['reactants'].append(smiles)
-
-        # The parent molecule is the reaction product.
-        # It is obtained from the reaction's parent in the tree.
-        # This is filled in by the recursive traversal below.
-
-        reactions.append(reaction_info)
-
-        for child in node.get('children', []):
-
-            extract_reactions(
-                child,
-                reactions=reactions,
-                depth=depth + 1
-            )
-
-    return reactions
-
-
-def collect_reactions(node, reactions=None, depth=1):
-
-    """
-    Traverse molecule -> reaction -> molecule nodes while
-    preserving the product associated with each reaction.
-    """
+def collectReactions(node, reactions=None, depth=1):
 
     if reactions is None:
         reactions = []
@@ -240,42 +104,37 @@ def collect_reactions(node, reactions=None, depth=1):
     if node.get('type') != 'mol':
         return reactions
 
-    product_smiles = node.get('smiles')
+    productSmiles = node.get('smiles')
 
-    for reaction_node in node.get('children', []):
+    for reactionNode in node.get('children', []):
 
-        if reaction_node.get('type') != 'reaction':
+        if reactionNode.get('type') != 'reaction':
             continue
 
-        metadata = reaction_node.get('metadata', {})
-
-        mapped_smiles = metadata.get(
-            'mapped_reaction_smiles'
-        )
+        metadata = reactionNode.get('metadata', {})
 
         reactants = [
             child.get('smiles')
-            for child in reaction_node.get('children', [])
-            if child.get('type') == 'mol'
-            and child.get('smiles')
+            for child in reactionNode.get('children', [])
+            if child.get('type') == 'mol' and child.get('smiles')
         ]
 
         reactions.append({
             'step': len(reactions) + 1,
             'depth': depth,
-            'product': product_smiles,
+            'product': productSmiles,
             'reactants': reactants,
-            'mapped_reaction_smiles': mapped_smiles,
-            'retro_smiles': reaction_node.get('smiles'),
-            'forward_smiles': None
+            'mapped_reaction_smiles': metadata.get(
+                'mapped_reaction_smiles'
+            ),
+            'forward_smiles': None,
+            'mapping_available': False
         })
 
-        # Continue into the reactant molecules.
-        for child in reaction_node.get('children', []):
+        for child in reactionNode.get('children', []):
 
             if child.get('type') == 'mol':
-
-                collect_reactions(
+                collectReactions(
                     child,
                     reactions=reactions,
                     depth=depth + 1
@@ -284,109 +143,70 @@ def collect_reactions(node, reactions=None, depth=1):
     return reactions
 
 
-# =============================================================
-# CONVERT RETROSYNTHETIC REACTION TO FORWARD REACTION
-# =============================================================
+def getForwardReaction(reactionInfo):
 
-def get_forward_reaction(reaction_info):
+    mappedSmiles = reactionInfo.get('mapped_reaction_smiles')
 
-    """
-    Return a forward reaction SMILES.
+    if mappedSmiles:
 
-    Priority:
-        1. AiZynthFinder mapped reaction SMILES.
-        2. Reconstructed reaction from tree molecule nodes.
-    """
-
-    mapped_smiles = reaction_info.get(
-        'mapped_reaction_smiles'
-    )
-
-    if mapped_smiles:
-
-        product, separator, reactants = mapped_smiles.partition('>>')
+        product, separator, reactants = mappedSmiles.partition('>>')
 
         if separator and product and reactants:
 
-            # Reverse retrosynthetic direction.
-            forward_smiles = '{}>>{}'.format(
-                reactants,
-                product
-            )
+            forwardSmiles = '{}>>{}'.format(reactants, product)
 
-            reaction_info['forward_smiles'] = forward_smiles
+            reactionInfo['forward_smiles'] = forwardSmiles
+            reactionInfo['mapping_available'] = True
 
-            reaction_info['mapping_available'] = True
+            return forwardSmiles
 
-            return forward_smiles
-
-    # Fallback: reconstruct from the route tree.
-    reactants = reaction_info.get('reactants', [])
-    product = reaction_info.get('product')
+    reactants = reactionInfo.get('reactants', [])
+    product = reactionInfo.get('product')
 
     if reactants and product:
 
-        forward_smiles = '{}>>{}'.format(
+        forwardSmiles = '{}>>{}'.format(
             '.'.join(reactants),
             product
         )
 
-        reaction_info['forward_smiles'] = forward_smiles
+        reactionInfo['forward_smiles'] = forwardSmiles
+        reactionInfo['mapping_available'] = False
 
-        reaction_info['mapping_available'] = False
-
-        return forward_smiles
+        return forwardSmiles
 
     raise ValueError(
         "Could not reconstruct reaction SMILES for step {}".format(
-            reaction_info.get('step')
+            reactionInfo.get('step')
         )
     )
 
 
-# =============================================================
-# EXPORT RXN FILE
-# =============================================================
-
-def export_rxn(reaction_smiles, output_file):
-
-    """
-    Convert reaction SMILES into an MDL RXN file.
-
-    RDKit interprets the reaction SMILES as a chemical reaction
-    and writes an RXN file that can be imported into ChemDraw.
-    """
+def exportRXN(reactionSmiles, outputFile):
 
     reaction = rdChemReactions.ReactionFromSmarts(
-        reaction_smiles,
+        reactionSmiles,
         useSmiles=True
     )
 
     if reaction is None:
-
         raise ValueError(
             "RDKit could not parse reaction SMILES: {}".format(
-                reaction_smiles
+                reactionSmiles
             )
         )
 
     reaction.Initialize()
 
-    rxn_block = rdChemReactions.ReactionToRxnBlock(
-        reaction
-    )
+    rxnBlock = rdChemReactions.ReactionToRxnBlock(reaction)
 
-    with open(output_file, 'w') as f:
-        f.write(rxn_block)
+    with open(outputFile, 'w') as f:
+        f.write(rxnBlock)
 
     return reaction
 
 
-# =============================================================
-# EXPORT REACTION SUMMARY
-# =============================================================
-
-def export_reaction_summary(reactions, output_file, route_idx):
+def exportReactionSummary(reactions, outputFile, routeIdx):
 
     fields = [
         'route',
@@ -400,192 +220,101 @@ def export_reaction_summary(reactions, output_file, route_idx):
         'export_status'
     ]
 
-    with open(output_file, 'w', newline='') as f:
+    with open(outputFile, 'w', newline='') as f:
 
-        writer = csv.DictWriter(
-            f,
-            fieldnames=fields
-        )
-
+        writer = csv.DictWriter(f, fieldnames=fields)
         writer.writeheader()
 
         for reaction in reactions:
 
             writer.writerow({
-
-                'route': route_idx,
-
+                'route': routeIdx,
                 'step': reaction.get('step'),
-
                 'depth': reaction.get('depth'),
-
-                'reactants': '.'.join(
-                    reaction.get('reactants', [])
-                ),
-
+                'reactants': '.'.join(reaction.get('reactants', [])),
                 'product': reaction.get('product'),
-
-                'forward_reaction_smiles': reaction.get(
-                    'forward_smiles'
-                ),
-
-                'mapping_available': reaction.get(
-                    'mapping_available', False
-                ),
-
+                'forward_reaction_smiles': reaction.get('forward_smiles'),
+                'mapping_available': reaction.get('mapping_available'),
                 'rxn_file': reaction.get('rxn_file'),
-
-                'export_status': reaction.get(
-                    'export_status'
-                )
+                'export_status': reaction.get('export_status')
             })
 
 
-# =============================================================
-# EXPORT ONE COMPLETE ROUTE
-# =============================================================
+def exportRoute(route, routeIdx, outputDir):
 
-def export_route(route, route_idx, output_dir):
+    print("\nExporting route {}".format(routeIdx))
 
-    print("\n============================================")
-    print("EXPORTING ROUTE {}".format(route_idx))
-    print("============================================")
+    outputDir = Path(outputDir)
+    outputDir.mkdir(parents=True, exist_ok=True)
 
-    output_dir = Path(output_dir)
-    output_dir.mkdir(parents=True, exist_ok=True)
-
-    # ---------------------------------------------------------
-    # 1. Generate route image.
-    # ---------------------------------------------------------
-
-    png_file = output_dir / 'Route{}.png'.format(route_idx)
+    pngFile = outputDir / 'Route{}.png'.format(routeIdx)
 
     try:
-
         tree = ReactionTree.from_dict(route)
-
         image = tree.to_image(show_all=True)
-
-        image.save(str(png_file))
-
-        print("Route image saved: {}".format(png_file))
+        image.save(str(pngFile))
+        print("Route image saved: {}".format(pngFile))
 
     except Exception as e:
-
-        print(
-            "WARNING: Could not generate route image: {}".format(e)
-        )
-
+        print("WARNING: Could not generate route image: {}".format(e))
         traceback.print_exc()
 
-    # ---------------------------------------------------------
-    # 2. Extract all molecule nodes.
-    # ---------------------------------------------------------
+    molecules = extractMolecules(route)
 
-    molecules = extract_molecules(route)
-
-    target_count = sum(
+    targetCount = sum(
         1 for mol in molecules if mol['role'] == 'target'
     )
-
-    intermediate_count = sum(
+    intermediateCount = sum(
         1 for mol in molecules if mol['role'] == 'intermediate'
     )
-
-    precursor_count = sum(
+    precursorCount = sum(
         1 for mol in molecules if mol['role'] == 'precursor'
     )
 
-    print("Target molecules: {}".format(target_count))
-    print("Intermediate molecules: {}".format(intermediate_count))
-    print("Terminal precursors: {}".format(precursor_count))
+    print("Target molecules: {}".format(targetCount))
+    print("Intermediate molecules: {}".format(intermediateCount))
+    print("Terminal precursors: {}".format(precursorCount))
 
-    # ---------------------------------------------------------
-    # 3. Export all molecules into one SDF.
-    # ---------------------------------------------------------
+    sdfFile = outputDir / 'Route{}.sdf'.format(routeIdx)
+    exportSDF(molecules, sdfFile, routeIdx)
 
-    sdf_file = output_dir / 'Route{}.sdf'.format(route_idx)
-
-    export_sdf(
-        molecules,
-        sdf_file,
-        route_idx
-    )
-
-    # ---------------------------------------------------------
-    # 4. Extract reactions.
-    # ---------------------------------------------------------
-
-    reactions = collect_reactions(route)
-
+    reactions = collectReactions(route)
     print("Total reactions: {}".format(len(reactions)))
-
-    # ---------------------------------------------------------
-    # 5. Export individual RXN files.
-    # ---------------------------------------------------------
 
     for reaction in reactions:
 
         step = reaction['step']
 
-        rxn_file = output_dir / 'Route{}_Reaction{}.rxn'.format(
-            route_idx,
-            step
+        rxnFile = outputDir / 'Route{}_Reaction{}.rxn'.format(
+            routeIdx, step
         )
 
         try:
+            reactionSmiles = getForwardReaction(reaction)
+            exportRXN(reactionSmiles, rxnFile)
 
-            reaction_smiles = get_forward_reaction(reaction)
-
-            export_rxn(
-                reaction_smiles,
-                rxn_file
-            )
-
-            reaction['rxn_file'] = rxn_file.name
+            reaction['rxn_file'] = rxnFile.name
             reaction['export_status'] = 'success'
 
-            print(
-                "Reaction {} exported: {}".format(
-                    step,
-                    rxn_file
-                )
-            )
+            print("Reaction {} exported: {}".format(step, rxnFile))
 
         except Exception as e:
-
             reaction['rxn_file'] = None
             reaction['export_status'] = 'failed'
 
             print(
                 "WARNING: Reaction {} could not be exported: {}".format(
-                    step,
-                    e
+                    step, e
                 )
             )
-
             traceback.print_exc()
 
-    # ---------------------------------------------------------
-    # 6. Export reaction summary.
-    # ---------------------------------------------------------
+    csvFile = outputDir / 'Route{}_reactions.csv'.format(routeIdx)
 
-    csv_file = output_dir / 'Route{}_reactions.csv'.format(
-        route_idx
-    )
+    exportReactionSummary(reactions, csvFile, routeIdx)
 
-    export_reaction_summary(
-        reactions,
-        csv_file,
-        route_idx
-    )
+    print("Route {} export completed.".format(routeIdx))
 
-    print("\nRoute {} export completed.".format(route_idx))
-
-
-# =============================================================
-# MAIN
-# =============================================================
 
 def main():
 
@@ -601,97 +330,62 @@ def main():
 
     parser.add_argument(
         '--output-directory',
+        dest='outputDirectory',
         required=True,
-        help='Directory where route exports will be saved.'
+        help='Directory for route exports.'
     )
 
     args = parser.parse_args()
 
-    input_file = Path(args.input)
-    output_dir = Path(args.output_directory)
+    inputFile = Path(args.input)
+    outputDir = Path(args.outputDirectory)
 
-    if not input_file.exists():
-
+    if not inputFile.exists():
         raise FileNotFoundError(
-            "AiZynthFinder JSON not found: {}".format(input_file)
+            "AiZynthFinder JSON not found: {}".format(inputFile)
         )
 
-    output_dir.mkdir(parents=True, exist_ok=True)
+    outputDir.mkdir(parents=True, exist_ok=True)
 
-    # ---------------------------------------------------------
-    # Load AiZynthFinder JSON.
-    # ---------------------------------------------------------
-
-    with open(input_file, 'r') as f:
-        data_json = json.load(f)
+    with open(inputFile, 'r') as f:
+        dataJson = json.load(f)
 
     try:
-
-        trees_info = data_json['data'][0]['trees']
+        treesInfo = dataJson['data'][0]['trees']
 
     except (KeyError, IndexError, TypeError):
-
         raise ValueError(
             "Could not find retrosynthesis routes in output.json"
         )
 
-    if not trees_info:
+    if not treesInfo:
+        raise ValueError("No retrosynthesis routes were found.")
 
-        raise ValueError(
-            "No retrosynthesis routes were found."
-        )
+    print("Found {} retrosynthesis routes.".format(len(treesInfo)))
 
-    print("Found {} retrosynthesis routes.".format(len(trees_info)))
+    successfulRoutes = 0
+    failedRoutes = 0
 
-    # ---------------------------------------------------------
-    # Export all routes.
-    # ---------------------------------------------------------
-
-    successful_routes = 0
-    failed_routes = 0
-
-    for route_idx, route in enumerate(trees_info, start=1):
+    for routeIdx, route in enumerate(treesInfo, start=1):
 
         try:
-
-            export_route(
-                route,
-                route_idx,
-                output_dir
-            )
-
-            successful_routes += 1
+            exportRoute(route, routeIdx, outputDir)
+            successfulRoutes += 1
 
         except Exception as e:
-
-            failed_routes += 1
+            failedRoutes += 1
 
             print(
-                "ERROR exporting route {}: {}".format(
-                    route_idx,
-                    e
-                )
+                "ERROR exporting route {}: {}".format(routeIdx, e)
             )
-
             traceback.print_exc()
 
-    # ---------------------------------------------------------
-    # Final summary.
-    # ---------------------------------------------------------
-
-    print("\n============================================")
-    print("AIZYNTHFINDER EXPORT SUMMARY")
-    print("============================================")
-
-    print("Total routes: {}".format(len(trees_info)))
-    print("Successful routes: {}".format(successful_routes))
-    print("Failed routes: {}".format(failed_routes))
-
-    print("Output directory: {}".format(output_dir))
-
-    print("============================================")
+    print("\nAIZYNTHFINDER EXPORT SUMMARY")
+    print("Total routes: {}".format(len(treesInfo)))
+    print("Successful routes: {}".format(successfulRoutes))
+    print("Failed routes: {}".format(failedRoutes))
+    print("Output directory: {}".format(outputDir))
 
 
 if __name__ == '__main__':
-
     main()
