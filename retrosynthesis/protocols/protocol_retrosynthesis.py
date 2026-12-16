@@ -250,76 +250,77 @@ class ProtChemAiZynthFinder(EMProtocol):
         self._insertFunctionStep('createOutputStep')
 
     def identifyStep(self):
-        myLigand = str(self.inputLigand)
-        ligand_file = None
+
+        ligandName = str(self.inputLigand)
+        ligandFile = None
 
         for mol in self.inputSet.get():
-            if str(mol.getMolName()) in myLigand:
-                ligand_file = mol.getFileName()
+            if str(mol.getMolName()) in ligandName:
+                ligandFile = mol.getFileName()
                 break
 
-        if not ligand_file:
+        if not ligandFile:
             raise ValueError("No ligand file provided.")
 
-        ligand_smiles = self.getSMI(ligand_file, 1)
-        print("SMILES for retrosynthesis:", ligand_smiles)
-        self.runAiZynthFinder(ligand_smiles)
+        ligandSmiles = self.getSMI(ligandFile, 1)
+        print("SMILES for retrosynthesis:", ligandSmiles)
 
-    def getSMI(self, mol, nt):
-        """Generate a SMILES representation from a molecule file."""
+        self.runAiZynthFinder(ligandSmiles)
 
-        fnSmall = os.path.abspath(mol)
-        fnRoot, ext = os.path.splitext(os.path.basename(fnSmall))
+    def getSMI(self, mol, numThreads):
+
+        smallFile = os.path.abspath(mol)
+        fileRoot, ext = os.path.splitext(os.path.basename(smallFile))
 
         if ext == '.smi':
-            fnOut = fnSmall
+            outputFile = smallFile
         else:
-            outDir = os.path.abspath(self._getExtraPath())
-            fnOut = os.path.abspath(
-                self._getExtraPath(fnRoot + '.smi')
+            outputDir = os.path.abspath(self._getExtraPath())
+            outputFile = os.path.abspath(
+                self._getExtraPath(fileRoot + '.smi')
             )
 
             args = (
                 ' -i "{}" -of smi -o "{}" --outputDir "{}" -nt {}'
-            ).format(fnSmall, fnOut, outDir, nt)
+            ).format(smallFile, outputFile, outputDir, numThreads)
 
             Plugin.runScript(
                 self,
                 'rdkit_IO.py',
                 args,
                 env=RDKIT_DIC,
-                cwd=outDir
+                cwd=outputDir
             )
 
-        return self.parseSMI(fnOut)
+        return self.parseSMI(outputFile)
 
     def parseSMI(self, smiFile):
-        smi = None
+
+        smiles = None
 
         with open(smiFile) as f:
             for line in f:
-                smi = line.split()[0].strip()
-                if smi.lower() != 'smiles':
+                smiles = line.split()[0].strip()
+                if smiles.lower() != 'smiles':
                     break
 
-        return smi
+        if not smiles:
+            raise ValueError("Could not read SMILES from file: {}".format(smiFile))
 
-    def runAiZynthFinder(self, smi):
+        return smiles
 
-        # SAVE SMILES TO TXT FILE
-        smiles_file = self._getExtraPath("smiles.txt")
+    def runAiZynthFinder(self, smiles):
 
-        with open(smiles_file, 'w') as f:
-            f.write(smi)
-            print("SMILES {} saved to {}".format(smi, smiles_file))
+        smilesFile = self._getExtraPath("smiles.txt")
 
-        # RUN AIZYNTHFINDER
-        relative_dir = Plugin.getHome()
-        absolute_dir = os.path.join(relative_dir, "config.yml")
+        with open(smilesFile, 'w') as f:
+            f.write(smiles)
+
+        configFile = os.path.join(Plugin.getHome(), "config.yml")
 
         args = '--config {} --smiles {}'.format(
-            absolute_dir,
-            os.path.abspath(smiles_file)
+            configFile,
+            os.path.abspath(smilesFile)
         )
 
         Plugin.runAIZYNTH(
@@ -328,21 +329,24 @@ class ProtChemAiZynthFinder(EMProtocol):
             cwd=os.path.abspath(self._getExtraPath())
         )
 
-        # DECOMPRESS JSON FILE
-        fnJson = self._getExtraPath("output.json.gz")
+        gzFile = self._getExtraPath("output.json.gz")
 
-        if not os.path.exists(fnJson):
-            raise Exception("Output JSON not found: {}".format(fnJson))
+        if not os.path.exists(gzFile):
+            raise Exception("Output JSON not found: {}".format(gzFile))
 
-        with gzip.open(fnJson, 'rb') as f_in:
-            with open(self._getExtraPath("output.json"), 'wb') as f_out:
-                shutil.copyfileobj(f_in, f_out)
+        jsonFile = self._getExtraPath("output.json")
 
-        outDir = os.path.abspath(self._getExtraPath())
-        jsonPath = os.path.abspath(self._getExtraPath("output.json"))
+        with gzip.open(gzFile, 'rb') as inputFile:
+            with open(jsonFile, 'wb') as outputFile:
+                shutil.copyfileobj(inputFile, outputFile)
 
-        args = '{} {}'.format(jsonPath, outDir)
+        outputDir = os.path.abspath(self._getExtraPath())
         scriptPath = Plugin.getScriptsPath()
+
+        args = '{} {}'.format(
+            os.path.abspath(jsonFile),
+            outputDir
+        )
 
         Plugin.runScript(
             self,
@@ -353,51 +357,48 @@ class ProtChemAiZynthFinder(EMProtocol):
             scriptDir=scriptPath
         )
 
-        # EXPORT ROUTES
-        export_dir = os.path.abspath(
+        exportDir = os.path.abspath(
             self._getExtraPath("route_exports")
         )
-        os.makedirs(export_dir, exist_ok=True)
+        os.makedirs(exportDir, exist_ok=True)
 
-        export_args = (
-            '--input "{}" '
-            '--output-directory "{}"'
-        ).format(jsonPath, export_dir)
+        exportArgs = (
+            '--input "{}" --output-directory "{}"'
+        ).format(os.path.abspath(jsonFile), exportDir)
 
         Plugin.runScript(
             self,
             "export_aizynth_routes.py",
-            export_args,
+            exportArgs,
             env=AIZYNTHFINDER_DIC,
-            cwd=export_dir,
+            cwd=exportDir,
             scriptDir=scriptPath
         )
 
         print("\nAiZynthFinder route exports saved:")
-        print(export_dir)
+        print(exportDir)
 
-        cleanPath(fnJson)
+        cleanPath(gzFile)
 
     def createOutputStep(self):
 
-        file_path = self._getExtraPath("output.json")
+        jsonFile = self._getExtraPath("output.json")
 
         try:
-            with open(file_path, 'r') as f:
-                data_json = json.load(f)
+            with open(jsonFile, 'r') as f:
+                dataJson = json.load(f)
 
-            trees_info = data_json['data'][0]['trees']
+            treesInfo = dataJson['data'][0]['trees']
 
         except FileNotFoundError:
             raise Exception("AiZynthFinder output.json was not found.")
 
-        except (KeyError, IndexError) as e:
+        except (KeyError, IndexError, TypeError) as e:
             raise Exception(
                 "Could not find retrosynthesis routes in output.json: {}".format(e)
             )
 
-        # Extract terminal precursors and intermediate molecules in one pass.
-        def extractRouteMolecules(node, is_root=True):
+        def extractRouteMolecules(node, isRoot=True):
 
             precursors = []
             intermediates = []
@@ -415,180 +416,143 @@ class ProtChemAiZynthFinder(EMProtocol):
 
                     if not children:
                         precursors.append(molecule)
-
-                    elif not is_root:
+                    elif not isRoot:
                         intermediates.append(molecule)
 
             for child in node.get('children', []):
-                child_precursors, child_intermediates = (
-                    extractRouteMolecules(child, is_root=False)
+                childPrecursors, childIntermediates = extractRouteMolecules(
+                    child,
+                    isRoot=False
                 )
 
-                precursors.extend(child_precursors)
-                intermediates.extend(child_intermediates)
+                precursors.extend(childPrecursors)
+                intermediates.extend(childIntermediates)
 
             return precursors, intermediates
 
-        # Initialize output containers.
-        route_outputs = {}
-        routes_summary = []
+        routeOutputs = {}
+        routesSummary = []
 
-        # Process each retrosynthesis route independently.
-        for route_idx, route in enumerate(trees_info, start=1):
+        for routeIdx, route in enumerate(treesInfo, start=1):
 
-            # 1. EXTRACT PRECURSORS AND INTERMEDIATES
             precursors, intermediates = extractRouteMolecules(route)
 
             if not precursors:
-                print(
-                    "Route {} has no terminal precursors.".format(route_idx)
-                )
+                print("Route {} has no terminal precursors.".format(routeIdx))
                 continue
 
-            # Remove duplicate intermediate SMILES.
-            unique_intermediates = {}
+            uniqueIntermediates = {
+                mol['smiles']: mol for mol in intermediates
+            }
+            intermediates = list(uniqueIntermediates.values())
 
-            for mol in intermediates:
-                unique_intermediates[mol['smiles']] = mol
-
-            intermediates = list(unique_intermediates.values())
-
-            # 2. ROUTE INFORMATION
             scores = route.get('scores', {})
             metadata = route.get('metadata', {})
 
-            is_solved = metadata.get('is_solved', False)
-            score = scores.get('state score', None)
-            number_of_reactions = scores.get(
-                'number of reactions',
-                None
-            )
+            isSolved = metadata.get('is_solved', False)
+            score = scores.get('state score')
+            numReactions = scores.get('number of reactions')
 
-            precursors_in_stock = sum(
-                1 for p in precursors if p['in_stock']
+            precursorsInStock = sum(
+                1 for mol in precursors if mol['in_stock']
             )
+            precursorsNotInStock = len(precursors) - precursorsInStock
 
-            precursors_not_in_stock = (
-                    len(precursors) - precursors_in_stock
-            )
-
-            intermediates_in_stock = sum(
+            intermediatesInStock = sum(
                 1 for mol in intermediates if mol['in_stock']
             )
 
-            # 3. SAVE ROUTE INFORMATION
-            route_info = {
-                'route': route_idx,
-                'solved': is_solved,
+            routeInfo = {
+                'route': routeIdx,
+                'solved': isSolved,
                 'score': score,
-                'reactions': number_of_reactions,
+                'reactions': numReactions,
                 'precursors': len(precursors),
-                'precursors_in_stock': precursors_in_stock,
-                'precursors_not_in_stock': precursors_not_in_stock,
+                'precursors_in_stock': precursorsInStock,
+                'precursors_not_in_stock': precursorsNotInStock,
                 'precursor_smiles': [
-                    p['smiles'] for p in precursors
+                    mol['smiles'] for mol in precursors
                 ],
                 'intermediates': len(intermediates),
-                'intermediates_in_stock': intermediates_in_stock,
+                'intermediates_in_stock': intermediatesInStock,
                 'intermediate_smiles': [
                     mol['smiles'] for mol in intermediates
                 ]
             }
 
-            routes_summary.append(route_info)
+            routesSummary.append(routeInfo)
 
-            print(
-                "\n================ ROUTE {} ================".format(route_idx)
-            )
-
-            print("Solved: {}".format(is_solved))
+            print("\n================ ROUTE {} ================".format(routeIdx))
+            print("Solved: {}".format(isSolved))
             print("Score: {}".format(score))
-            print("Number of reactions: {}".format(number_of_reactions))
+            print("Number of reactions: {}".format(numReactions))
             print("Terminal precursors: {}".format(len(precursors)))
-            print("Precursors in stock: {}".format(precursors_in_stock))
-            print(
-                "Precursors not in stock: {}".format(
-                    precursors_not_in_stock
-                )
-            )
+            print("Precursors in stock: {}".format(precursorsInStock))
+            print("Precursors not in stock: {}".format(precursorsNotInStock))
             print("Intermediate molecules: {}".format(len(intermediates)))
-            print(
-                "Intermediates in stock: {}".format(
-                    intermediates_in_stock
-                )
-            )
+            print("Intermediates in stock: {}".format(intermediatesInStock))
 
-            # 4. GENERATE TERMINAL PRECURSOR MOLECULE SET
-            outputRoute = self.createMoleculeSet(
+            outputPrecursors = self.createMoleculeSet(
                 precursors,
-                route_idx,
+                routeIdx,
                 'Precursor'
             )
 
-            route_name = 'outputRoute{}'.format(route_idx)
-            route_outputs[route_name] = outputRoute
+            routeOutputs['outputRoute{}'.format(routeIdx)] = outputPrecursors
 
-            # 5. GENERATE INTERMEDIATE MOLECULE SET
             outputIntermediates = self.createMoleculeSet(
                 intermediates,
-                route_idx,
+                routeIdx,
                 'Intermediate'
             )
 
-            intermediate_name = (
-                'outputRoute{}Intermediates'.format(route_idx)
-            )
+            routeOutputs[
+                'outputRoute{}Intermediates'.format(routeIdx)
+            ] = outputIntermediates
 
-            route_outputs[intermediate_name] = outputIntermediates
-
-        # REGISTER ALL OUTPUTS
-        if not route_outputs:
+        if not routeOutputs:
             raise Exception(
                 "No retrosynthesis routes with terminal precursors were found."
             )
 
-        self._defineOutputs(**route_outputs)
-
-        # SAVE ROUTE STATISTICS
-        self.saveRoutesSummary(routes_summary)
+        self._defineOutputs(**routeOutputs)
+        self.saveRoutesSummary(routesSummary)
 
         print("\nRoute summary saved:")
         print(self._getExtraPath("routes_summary.json"))
         print(self._getPath("routes_summary.csv"))
 
-    def createMoleculeSet(self, molecules, route_idx, molecule_type):
-        """Create a SetOfSmallMolecules for precursors or intermediates."""
+    def createMoleculeSet(self, molecules, routeIdx, moleculeType):
 
         suffix = (
-            'Route{}'.format(route_idx)
-            if molecule_type == 'Precursor'
-            else 'Route{}Intermediates'.format(route_idx)
+            'Route{}'.format(routeIdx)
+            if moleculeType == 'Precursor'
+            else 'Route{}Intermediates'.format(routeIdx)
         )
 
-        molecule_set = SetOfSmallMolecules().create(
+        moleculeSet = SetOfSmallMolecules().create(
             outputPath=self._getPath(),
             suffix=suffix
         )
 
-        output_dir = os.path.abspath(self._getExtraPath())
-        script_dir = Plugin.getScriptsPath()
+        outputDir = os.path.abspath(self._getExtraPath())
+        scriptDir = Plugin.getScriptsPath()
 
-        for molecule_idx, molecule in enumerate(molecules, start=1):
+        for molIdx, molecule in enumerate(molecules, start=1):
             smiles = molecule['smiles']
-
-            file_name = 'Route{}_{}{}'.format(
-                route_idx,
-                molecule_type,
-                molecule_idx
+            fileName = 'Route{}_{}{}'.format(
+                routeIdx,
+                moleculeType,
+                molIdx
             )
 
-            sdf_filename = os.path.abspath(
-                self._getExtraPath(file_name + '.sdf')
+            sdfFile = os.path.abspath(
+                self._getExtraPath(fileName + '.sdf')
             )
 
             args = (
                 '--smiles "{}" --output-directory "{}" --filename "{}"'
-            ).format(smiles, output_dir, file_name)
+            ).format(smiles, outputDir, fileName)
 
             Plugin.runScript(
                 self,
@@ -596,48 +560,47 @@ class ProtChemAiZynthFinder(EMProtocol):
                 args,
                 env=AIZYNTHFINDER_DIC,
                 cwd=None,
-                scriptDir=script_dir
+                scriptDir=scriptDir
             )
 
-            # Retrieve molecule name from PubChem.
             cid, link = self.getCIDFromSmiles(smiles)
             name = self.getMainNameFromCID(cid) if cid else None
 
-            name = name.lower() if name else smiles
-            display_name = self.getSafeMoleculeName(name)
-
-            small_molecule = SmallMolecule(
-                smallMolFilename=sdf_filename
+            displayName = self.getSafeMoleculeName(
+                name.lower() if name else smiles
             )
 
-            small_molecule.setMolName(display_name)
-            molecule_set.append(small_molecule)
+            smallMolecule = SmallMolecule(
+                smallMolFilename=sdfFile
+            )
+
+            smallMolecule.setMolName(displayName)
+            moleculeSet.append(smallMolecule)
 
             print(
                 '{} {}: {} | {} | SMILES: {}'.format(
-                    molecule_type,
-                    molecule_idx,
-                    display_name,
+                    moleculeType,
+                    molIdx,
+                    displayName,
                     link,
                     smiles
                 )
             )
 
-        molecule_set.updateMolClass()
+        moleculeSet.updateMolClass()
 
-        return molecule_set
+        return moleculeSet
 
-    def getCIDFromSmiles(self, smi):
+    def getCIDFromSmiles(self, smiles):
 
         url = (
             "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/"
             "smiles/{}/cids/TXT"
-        ).format(smi)
+        ).format(smiles)
 
         try:
             with urlopen(url) as response:
                 cid = response.read().decode('utf-8').split()[0]
-
         except Exception:
             cid = None
 
@@ -654,24 +617,21 @@ class ProtChemAiZynthFinder(EMProtocol):
             with urlopen(url) as response:
                 synonyms = response.read().decode('utf-8').strip().split('\n')
 
-            main_name = synonyms[0].strip() if synonyms else None
+            mainName = synonyms[0].strip() if synonyms else None
 
         except Exception:
-            main_name = None
+            mainName = None
 
-        return main_name
+        return mainName
 
-    def saveRoutesSummary(self, routes_summary):
-        """Save retrosynthesis route statistics in JSON and CSV formats."""
+    def saveRoutesSummary(self, routesSummary):
 
-        # JSON
-        json_file = self._getExtraPath("routes_summary.json")
+        jsonFile = self._getExtraPath("routes_summary.json")
 
-        with open(json_file, 'w') as f:
-            json.dump(routes_summary, f, indent=4)
+        with open(jsonFile, 'w') as f:
+            json.dump(routesSummary, f, indent=4)
 
-        # CSV
-        csv_file = self._getPath("routes_summary.csv")
+        csvFile = self._getPath("routes_summary.csv")
 
         fields = [
             'route',
@@ -687,11 +647,11 @@ class ProtChemAiZynthFinder(EMProtocol):
             'intermediate_smiles'
         ]
 
-        with open(csv_file, 'w', newline='') as f:
+        with open(csvFile, 'w', newline='') as f:
             writer = csv.DictWriter(f, fieldnames=fields)
             writer.writeheader()
 
-            for route in routes_summary:
+            for route in routesSummary:
                 row = {
                     field: route.get(field)
                     for field in fields
@@ -708,14 +668,12 @@ class ProtChemAiZynthFinder(EMProtocol):
                 writer.writerow(row)
 
     def getSafeMoleculeName(self, name):
-        """Replace characters that can cause problems in PyMOL object names."""
 
         name = re.sub(r'[^a-zA-Z0-9_-]', '_', name)
         name = re.sub(r'_+', '_', name)
 
         return name.strip('_')
 
-    # INFO FUNCTIONS
     def _methods(self):
         return []
 
@@ -726,27 +684,24 @@ class ProtChemAiZynthFinder(EMProtocol):
         return []
 
     def _summary(self):
-        """Display retrosynthesis statistics in the Scipion Summary tab."""
 
-        summary_file = self._getExtraPath("routes_summary.json")
+        summaryFile = self._getExtraPath("routes_summary.json")
 
-        if not os.path.exists(summary_file):
+        if not os.path.exists(summaryFile):
             return ["Retrosynthesis route summary is not available yet."]
 
-        with open(summary_file, 'r') as f:
-            routes_summary = json.load(f)
+        with open(summaryFile, 'r') as f:
+            routesSummary = json.load(f)
 
-        if not routes_summary:
+        if not routesSummary:
             return ["No retrosynthesis routes were found."]
 
-        total_routes = len(routes_summary)
-
         summary = [
-            "Total routes: {}".format(total_routes),
+            "Total routes: {}".format(len(routesSummary)),
             "Route details:"
         ]
 
-        for route in routes_summary:
+        for route in routesSummary:
             summary.append("")
 
             summary.append(
@@ -758,28 +713,22 @@ class ProtChemAiZynthFinder(EMProtocol):
 
             summary.append("  Score: {}".format(route['score']))
             summary.append("  Reaction steps: {}".format(route['reactions']))
-            summary.append(
-                "  Terminal precursors: {}".format(route['precursors'])
-            )
-
+            summary.append("  Terminal precursors: {}".format(route['precursors']))
             summary.append(
                 "  Precursors in stock: {}".format(
                     route['precursors_in_stock']
                 )
             )
-
             summary.append(
                 "  Precursors not in stock: {}".format(
                     route['precursors_not_in_stock']
                 )
             )
-
             summary.append(
                 "  Intermediate molecules: {}".format(
                     route['intermediates']
                 )
             )
-
             summary.append(
                 "  Intermediates in stock: {}".format(
                     route['intermediates_in_stock']
@@ -794,4 +743,3 @@ class ProtChemAiZynthFinder(EMProtocol):
         ])
 
         return summary
-
