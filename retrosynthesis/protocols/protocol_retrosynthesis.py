@@ -356,28 +356,6 @@ class ProtChemAiZynthFinder(EMProtocol):
             cwd=None,
             scriptDir=scriptPath
         )
-
-        exportDir = os.path.abspath(
-            self._getExtraPath("route_exports")
-        )
-        os.makedirs(exportDir, exist_ok=True)
-
-        exportArgs = (
-            '--input "{}" --output-directory "{}"'
-        ).format(os.path.abspath(jsonFile), exportDir)
-
-        Plugin.runScript(
-            self,
-            "export_aizynth_routes.py",
-            exportArgs,
-            env=AIZYNTHFINDER_DIC,
-            cwd=exportDir,
-            scriptDir=scriptPath
-        )
-
-        print("\nAiZynthFinder route exports saved:")
-        print(exportDir)
-
         cleanPath(gzFile)
 
     def createOutputStep(self):
