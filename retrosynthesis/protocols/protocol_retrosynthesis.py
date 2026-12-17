@@ -1,6 +1,6 @@
 ################ VERÓNICA GAMO PAREJO ##############################
 
-# General imports 
+# General imports
 import gzip, json, os, shutil, csv, re
 from urllib.request import urlopen
 
@@ -218,319 +218,401 @@ class ProtChemAiZynthFinder(EMProtocol):
         missing, cannot be parsed, or contains no usable retrosynthesis
         routes.
         """
-    
+
     _label = 'AiZynthFinder'
-    
+
     def __init__(self, **kwargs):
         EMProtocol.__init__(self, **kwargs)
         self.stepsExecutionMode = STEPS_PARALLEL
-        
+
     def _defineParams(self, form):
-    
+
         form.addSection(label='Input')
-                      
-        form.addParam('inputSet', PointerParam, pointerClass="SetOfSmallMolecules",
-                      label='Set of molecules: ', allowsNull=False,
-                      help='Select the set of small molecules for retrosynthesis.')
-        
-        form.addParam('inputLigand', StringParam, label='Selected ligand: ',
-                      help='Specific ligand for the retrosynthesis.')
-        
-                   
+
+        form.addParam(
+            'inputSet',
+            PointerParam,
+            pointerClass="SetOfSmallMolecules",
+            label='Set of molecules: ',
+            allowsNull=False,
+            help='Select the set of small molecules for retrosynthesis.'
+        )
+
+        form.addParam(
+            'inputLigand',
+            StringParam,
+            label='Selected ligand: ',
+            help='Specific ligand for the retrosynthesis.'
+        )
+
     def _insertAllSteps(self):
         self._insertFunctionStep('identifyStep')
         self._insertFunctionStep('createOutputStep')
 
     def identifyStep(self):
-        myLigand = str(self.inputLigand)
-        ligand_file = None
+
+        ligandName = str(self.inputLigand)
+        ligandFile = None
 
         for mol in self.inputSet.get():
-            if str(mol.getMolName()) in myLigand:
-                ligand_file = mol.getFileName()
+            if str(mol.getMolName()) in ligandName:
+                ligandFile = mol.getFileName()
                 break
 
-        if not ligand_file:
+        if not ligandFile:
             raise ValueError("No ligand file provided.")
 
-        ligand_smiles = self.getSMI(ligand_file, 1)
-        print("SMILES for retrosynthesis:", ligand_smiles)
-        self.runAiZynthFinder(ligand_smiles)
+        ligandSmiles = self.getSMI(ligandFile, 1)
+        print("SMILES for retrosynthesis:", ligandSmiles)
 
-    def getSMI(self, mol, nt):
-        """Generate a SMILES representation from a molecule file."""
-        fnSmall = os.path.abspath(mol)
-        fnRoot, ext = os.path.splitext(os.path.basename(fnSmall))
+        self.runAiZynthFinder(ligandSmiles)
+
+    def getSMI(self, mol, numThreads):
+
+        smallFile = os.path.abspath(mol)
+        fileRoot, ext = os.path.splitext(os.path.basename(smallFile))
+
         if ext == '.smi':
-            fnOut = fnSmall
+            outputFile = smallFile
         else:
-            outDir = os.path.abspath(self._getExtraPath())
-            fnOut = os.path.abspath(self._getExtraPath(fnRoot + '.smi'))
-            args = ' -i "{}" -of smi -o "{}" --outputDir "{}" -nt {}'.format(
-                fnSmall, fnOut, outDir, nt
+            outputDir = os.path.abspath(self._getExtraPath())
+            outputFile = os.path.abspath(
+                self._getExtraPath(fileRoot + '.smi')
             )
+
+            args = (
+                ' -i "{}" -of smi -o "{}" --outputDir "{}" -nt {}'
+            ).format(smallFile, outputFile, outputDir, numThreads)
+
             Plugin.runScript(
                 self,
                 'rdkit_IO.py',
                 args,
                 env=RDKIT_DIC,
-                cwd=outDir
+                cwd=outputDir
             )
-        return self.parseSMI(fnOut)
-        
+
+        return self.parseSMI(outputFile)
+
     def parseSMI(self, smiFile):
-        smi = None
+
+        smiles = None
+
         with open(smiFile) as f:
             for line in f:
-                smi = line.split()[0].strip()
-                if not smi.lower() == 'smiles':
+                smiles = line.split()[0].strip()
+                if smiles.lower() != 'smiles':
                     break
-        return smi
-    
-    def runAiZynthFinder(self, smi):
-        # SAVE SMILE TO TXT FILE
-        smiles_file = self._getExtraPath("smiles.txt")
-        with open(smiles_file, 'w') as f:
-            f.write(smi)
-            print(f"SMILES {smi} saved to {smiles_file}")
 
-        # RUN AIZYNTHFINDER
-        relative_dir=Plugin.getHome()
-        absolute_dir= os.path.join(relative_dir, "config.yml")
-        args = f"--config {absolute_dir} --smiles {os.path.abspath(smiles_file)}"
-        Plugin.runAIZYNTH("aizynthcli", args, cwd=os.path.abspath(self._getExtraPath()))
+        if not smiles:
+            raise ValueError("Could not read SMILES from file: {}".format(smiFile))
 
-        #JSON FILE 
-        fnJson = self._getExtraPath("output.json.gz")
+        return smiles
 
-        if not os.path.exists(fnJson):
-            raise Exception(f"Output JSON not found: {fnJson}")
+    def runAiZynthFinder(self, smiles):
 
-        with gzip.open(fnJson, 'rb') as f_in:
-            with open(self._getExtraPath("output.json"), 'wb') as f_out:
-                shutil.copyfileobj(f_in, f_out)
+        smilesFile = self._getExtraPath("smiles.txt")
 
-        outDir = os.path.abspath(self._getExtraPath())
-        jsonPath= os.path.abspath(self._getExtraPath("output.json"))
-        args = '{} {}'.format(jsonPath, outDir)
-        scriptPath=Plugin.getScriptsPath()
-        Plugin.runScript(self, "retrosynthesis_script.py" ,args, env=AIZYNTHFINDER_DIC,cwd=None, scriptDir=scriptPath)
-        cleanPath(fnJson)
+        with open(smilesFile, 'w') as f:
+            f.write(smiles)
+
+        configFile = os.path.join(Plugin.getHome(), "config.yml")
+
+        args = '--config {} --smiles {}'.format(
+            configFile,
+            os.path.abspath(smilesFile)
+        )
+
+        Plugin.runAIZYNTH(
+            "aizynthcli",
+            args,
+            cwd=os.path.abspath(self._getExtraPath())
+        )
+
+        gzFile = self._getExtraPath("output.json.gz")
+
+        if not os.path.isfile(gzFile):
+            raise FileNotFoundError(
+                "AiZynthFinder output JSON was not found: {}".format(gzFile)
+            )
+
+        jsonFile = self._getExtraPath("output.json")
+
+        with gzip.open(gzFile, 'rb') as inputFile, open(jsonFile, 'wb') as outputFile:
+            shutil.copyfileobj(inputFile, outputFile)
+
+        outputDir = os.path.abspath(self._getExtraPath())
+        scriptPath = Plugin.getScriptsPath()
+
+        args = '{} {}'.format(
+            os.path.abspath(jsonFile),
+            outputDir
+        )
+
+        Plugin.runScript(
+            self,
+            "retrosynthesis_script.py",
+            args,
+            env=AIZYNTHFINDER_DIC,
+            cwd=None,
+            scriptDir=scriptPath
+        )
+        cleanPath(gzFile)
 
     def createOutputStep(self):
-        file_path = self._getExtraPath("output.json")
+
+        jsonFile = self._getExtraPath("output.json")
 
         try:
-            with open(file_path, 'r') as f:
-                data_json = json.load(f)
+            with open(jsonFile, 'r') as f:
+                dataJson = json.load(f)
 
-            trees_info = data_json['data'][0]['trees']
+            treesInfo = dataJson['data'][0]['trees']
 
         except FileNotFoundError:
-            raise Exception("AiZynthFinder output.json was not found.")
+            raise FileNotFoundError(
+                "AiZynthFinder output.json was not found: {}".format(jsonFile)
+            )
 
-        except (KeyError, IndexError) as e:
-            raise Exception("Could not find retrosynthesis routes in output.json: {}".format(e))
+        except (KeyError, IndexError, TypeError) as e:
+            raise ValueError(
+                "Could not find retrosynthesis routes in output.json: {}".format(e)
+            )
 
-        # Collect terminal precursor molecules from one route.
-        def getTerminalPrecursors(node):
+        def extractRouteMolecules(node, isRoot=True):
+
             precursors = []
+            intermediates = []
 
             if node.get('type') == 'mol':
+
+                smiles = node.get('smiles')
                 children = node.get('children', [])
 
-                # A molecule without children is a terminal precursor.
-                if not children:
-                    precursors.append({
-                        'smiles': node.get('smiles'),
+                if smiles:
+                    molecule = {
+                        'smiles': smiles,
                         'in_stock': node.get('in_stock', False)
-                    })
+                    }
 
-            # Continue traversing the route tree.
+                    if not children:
+                        precursors.append(molecule)
+                    elif not isRoot:
+                        intermediates.append(molecule)
+
             for child in node.get('children', []):
-                precursors.extend(getTerminalPrecursors(child))
+                childPrecursors, childIntermediates = extractRouteMolecules(
+                    child,
+                    isRoot=False
+                )
 
-            return precursors
+                precursors.extend(childPrecursors)
+                intermediates.extend(childIntermediates)
 
-        route_outputs = {}
-        routes_summary = []
+            return precursors, intermediates
 
-        for route_idx, route in enumerate(trees_info, start=1):
+        routeOutputs = {}
+        routesSummary = []
 
-            # Get terminal precursors belonging ONLY to this route.
-            precursors = getTerminalPrecursors(route)
+        for routeIdx, route in enumerate(treesInfo, start=1):
 
-            # Remove entries without a SMILES.
-            precursors = [
-                p for p in precursors if p['smiles']
-            ]
+            precursors, intermediates = extractRouteMolecules(route)
 
             if not precursors:
-                print("Route {} has no terminal precursors.".format(route_idx))
+                print("Route {} has no terminal precursors.".format(routeIdx))
                 continue
 
-            # Route-level information from AiZynthFinder.
+            uniqueIntermediates = {
+                mol['smiles']: mol for mol in intermediates
+            }
+            intermediates = list(uniqueIntermediates.values())
+
             scores = route.get('scores', {})
             metadata = route.get('metadata', {})
 
-            is_solved = metadata.get('is_solved', False)
-            score = scores.get('state score', None)
-            number_of_reactions = scores.get('number of reactions', None)
+            isSolved = metadata.get('is_solved', False)
+            score = scores.get('state score')
+            numReactions = scores.get('number of reactions')
 
-            precursors_in_stock = sum(
-                1 for p in precursors if p['in_stock']
+            precursorsInStock = sum(
+                1 for mol in precursors if mol['in_stock']
+            )
+            precursorsNotInStock = len(precursors) - precursorsInStock
+
+            intermediatesInStock = sum(
+                1 for mol in intermediates if mol['in_stock']
             )
 
-            precursors_not_in_stock = len(precursors) - precursors_in_stock
-
-            # Save route information for JSON and CSV summaries.
-            route_info = {
-                'route': route_idx,
-                'solved': is_solved,
+            routeInfo = {
+                'route': routeIdx,
+                'solved': isSolved,
                 'score': score,
-                'reactions': number_of_reactions,
+                'reactions': numReactions,
                 'precursors': len(precursors),
-                'precursors_in_stock': precursors_in_stock,
-                'precursors_not_in_stock': precursors_not_in_stock,
+                'precursors_in_stock': precursorsInStock,
+                'precursors_not_in_stock': precursorsNotInStock,
                 'precursor_smiles': [
-                    p['smiles'] for p in precursors
+                    mol['smiles'] for mol in precursors
+                ],
+                'intermediates': len(intermediates),
+                'intermediates_in_stock': intermediatesInStock,
+                'intermediate_smiles': [
+                    mol['smiles'] for mol in intermediates
                 ]
             }
 
-            routes_summary.append(route_info)
+            routesSummary.append(routeInfo)
 
-            print("\n================ ROUTE {} ================".format(route_idx))
-            print("Solved: {}".format(is_solved))
+            print("\n================ ROUTE {} ================".format(routeIdx))
+            print("Solved: {}".format(isSolved))
             print("Score: {}".format(score))
-            print("Number of reactions: {}".format(number_of_reactions))
-            print("Number of terminal precursors: {}".format(len(precursors)))
-            print("Precursors in stock: {}".format(precursors_in_stock))
-            print("Precursors not in stock: {}".format(precursors_not_in_stock))
+            print("Number of reactions: {}".format(numReactions))
+            print("Terminal precursors: {}".format(len(precursors)))
+            print("Precursors in stock: {}".format(precursorsInStock))
+            print("Precursors not in stock: {}".format(precursorsNotInStock))
+            print("Intermediate molecules: {}".format(len(intermediates)))
+            print("Intermediates in stock: {}".format(intermediatesInStock))
 
-            # Create a separate SetOfSmallMolecules for this route.
-            outputRoute = SetOfSmallMolecules().create(
-                outputPath=self._getPath(),
-                suffix='Route{}'.format(route_idx)
+            outputPrecursors = self.createMoleculeSet(
+                precursors,
+                routeIdx,
+                'Precursor'
             )
 
-            for precursor_idx, precursor in enumerate(precursors, start=1):
+            routeOutputs['outputRoute{}'.format(routeIdx)] = outputPrecursors
 
-                smile = precursor['smiles']
-                in_stock = precursor['in_stock']
+            outputIntermediates = self.createMoleculeSet(
+                intermediates,
+                routeIdx,
+                'Intermediate'
+            )
 
-                # Generate a unique SDF filename for this route and precursor.
-                file_name = "Route{}_Precursor{}".format(
-                    route_idx, precursor_idx
-                )
+            routeOutputs[
+                'outputRoute{}Intermediates'.format(routeIdx)
+            ] = outputIntermediates
 
-                sdf_filename = os.path.abspath(
-                    self._getExtraPath(file_name + ".sdf")
-                )
-
-                outDir = os.path.abspath(self._getExtraPath())
-
-                args = '--smiles "{}" --output-directory "{}" --filename "{}"'.format(
-                    smile, outDir, file_name
-                )
-
-                scriptPath = Plugin.getScriptsPath()
-
-                Plugin.runScript(
-                    self,
-                    "convert_smiles_to_sdf_script.py",
-                    args,
-                    env=AIZYNTHFINDER_DIC,
-                    cwd=None,
-                    scriptDir=scriptPath
-                )
-
-                # Retrieve molecule name from PubChem.
-                cid, link = self.getCIDFromSmiles(smile)
-                name = self.getMainNameFromCID(cid)
-
-                if name:
-                    name = name.lower()
-                else:
-                    name = smile
-
-                display_name = self.getSafeMoleculeName(name)
-
-                smallMolecule = SmallMolecule(
-                    smallMolFilename=sdf_filename
-                )
-
-                smallMolecule.setMolName(display_name)
-                outputRoute.append(smallMolecule)
-
-                print(
-                    "Precursor {}: {} | {} | SMILES: {}".format(
-                        precursor_idx,
-                        display_name,
-                        link,
-                        smile
-                    )
-                )
-
-            outputRoute.updateMolClass()
-
-            # Register this route as an independent protocol output.
-            route_name = 'outputRoute{}'.format(route_idx)
-            route_outputs[route_name] = outputRoute
-
-        if not route_outputs:
-            raise Exception(
+        if not routeOutputs:
+            raise ValueError(
                 "No retrosynthesis routes with terminal precursors were found."
             )
 
-        # Register all route outputs.
-        self._defineOutputs(**route_outputs)
-
-        # Save route statistics.
-        self.saveRoutesSummary(routes_summary)
+        self._defineOutputs(**routeOutputs)
+        self.saveRoutesSummary(routesSummary)
 
         print("\nRoute summary saved:")
         print(self._getExtraPath("routes_summary.json"))
         print(self._getPath("routes_summary.csv"))
 
+    def createMoleculeSet(self, molecules, routeIdx, moleculeType):
 
-    
-    def getCIDFromSmiles(self, smi):
-        url = "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/smiles/%s/cids/TXT" % smi
+        suffix = (
+            'Route{}'.format(routeIdx)
+            if moleculeType == 'Precursor'
+            else 'Route{}Intermediates'.format(routeIdx)
+        )
+
+        moleculeSet = SetOfSmallMolecules().create(
+            outputPath=self._getPath(),
+            suffix=suffix
+        )
+
+        outputDir = os.path.abspath(self._getExtraPath())
+        scriptDir = Plugin.getScriptsPath()
+
+        for molIdx, molecule in enumerate(molecules, start=1):
+            smiles = molecule['smiles']
+            fileName = 'Route{}_{}{}'.format(
+                routeIdx,
+                moleculeType,
+                molIdx
+            )
+
+            sdfFile = os.path.abspath(
+                self._getExtraPath(fileName + '.sdf')
+            )
+
+            args = (
+                '--smiles "{}" --output-directory "{}" --filename "{}"'
+            ).format(smiles, outputDir, fileName)
+
+            Plugin.runScript(
+                self,
+                'convert_smiles_to_sdf_script.py',
+                args,
+                env=AIZYNTHFINDER_DIC,
+                cwd=None,
+                scriptDir=scriptDir
+            )
+
+            cid, link = self.getCIDFromSmiles(smiles)
+            name = self.getMainNameFromCID(cid) if cid else None
+
+            displayName = self.getSafeMoleculeName(
+                name.lower() if name else smiles
+            )
+
+            smallMolecule = SmallMolecule(
+                smallMolFilename=sdfFile
+            )
+
+            smallMolecule.setMolName(displayName)
+            moleculeSet.append(smallMolecule)
+
+            print(
+                '{} {}: {} | {} | SMILES: {}'.format(
+                    moleculeType,
+                    molIdx,
+                    displayName,
+                    link,
+                    smiles
+                )
+            )
+
+        moleculeSet.updateMolClass()
+
+        return moleculeSet
+
+    def getCIDFromSmiles(self, smiles):
+
+        url = (
+            "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/"
+            "smiles/{}/cids/TXT"
+        ).format(smiles)
+
         try:
             with urlopen(url) as response:
                 cid = response.read().decode('utf-8').split()[0]
-        except Exception as e:
+        except Exception:
             cid = None
+
         return cid, url
-     
-    def getMainNameFromCID(self,cid):
-        url = "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/{}/synonyms/TXT".format(cid)
+
+    def getMainNameFromCID(self, cid):
+
+        url = (
+            "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/"
+            "cid/{}/synonyms/TXT"
+        ).format(cid)
+
         try:
             with urlopen(url) as response:
-                r = response.read().decode('utf-8')
-                synonyms = r.strip().split('\n')
-                
-                if synonyms:
-                    main_name = synonyms[0].strip()
-                else:
-                    main_name = None
-                
-        except Exception as e:
-            main_name = None
-        
-        return main_name
+                synonyms = response.read().decode('utf-8').strip().split('\n')
 
-    def saveRoutesSummary(self, routes_summary):
-        """Save retrosynthesis route statistics in JSON and CSV formats."""
+            mainName = synonyms[0].strip() if synonyms else None
 
-        # JSON: complete information for each route.
-        json_file = self._getExtraPath("routes_summary.json")
+        except Exception:
+            mainName = None
 
-        with open(json_file, 'w') as f:
-            json.dump(routes_summary, f, indent=4)
+        return mainName
 
-        # CSV: compact table for easy comparison.
-        csv_file = self._getPath("routes_summary.csv")
+    def saveRoutesSummary(self, routesSummary):
+
+        jsonFile = self._getExtraPath("routes_summary.json")
+
+        with open(jsonFile, 'w') as f:
+            json.dump(routesSummary, f, indent=4)
+
+        csvFile = self._getPath("routes_summary.csv")
 
         fields = [
             'route',
@@ -540,13 +622,17 @@ class ProtChemAiZynthFinder(EMProtocol):
             'precursors',
             'precursors_in_stock',
             'precursors_not_in_stock',
-            'precursor_smiles'
+            'precursor_smiles',
+            'intermediates',
+            'intermediates_in_stock',
+            'intermediate_smiles'
         ]
-        with open(csv_file, 'w', newline='') as f:
+
+        with open(csvFile, 'w', newline='') as f:
             writer = csv.DictWriter(f, fieldnames=fields)
             writer.writeheader()
 
-            for route in routes_summary:
+            for route in routesSummary:
                 row = {
                     field: route.get(field)
                     for field in fields
@@ -556,62 +642,56 @@ class ProtChemAiZynthFinder(EMProtocol):
                     route.get('precursor_smiles', [])
                 )
 
+                row['intermediate_smiles'] = '; '.join(
+                    route.get('intermediate_smiles', [])
+                )
+
                 writer.writerow(row)
 
     def getSafeMoleculeName(self, name):
-        """Replace characters that can cause problems in PyMOL object names."""
+
         name = re.sub(r'[^a-zA-Z0-9_-]', '_', name)
         name = re.sub(r'_+', '_', name)
+
         return name.strip('_')
 
-    # --------------------------- INFO functions -----------------------------------
-
-
     def _methods(self):
-        methods = []
-        return methods
+        return []
 
     def _validate(self):
-         validations = []
-         return validations
+        return []
 
     def _warnings(self):
-         warnings = []
-         return warnings
+        return []
 
     def _summary(self):
-        """Display retrosynthesis statistics in the Scipion Summary tab."""
 
-        summary_file = self._getExtraPath("routes_summary.json")
+        summaryFile = self._getExtraPath("routes_summary.json")
 
-        if not os.path.exists(summary_file):
+        if not os.path.exists(summaryFile):
             return ["Retrosynthesis route summary is not available yet."]
 
-        with open(summary_file, 'r') as f:
-            routes_summary = json.load(f)
+        with open(summaryFile, 'r') as f:
+            routesSummary = json.load(f)
 
-        if not routes_summary:
+        if not routesSummary:
             return ["No retrosynthesis routes were found."]
 
-        solved_routes = sum(
-            1 for route in routes_summary if route['solved']
-        )
-
-        total_routes = len(routes_summary)
-
         summary = [
-            "Total routes: {}".format(total_routes),
+            "Total routes: {}".format(len(routesSummary)),
             "Route details:"
         ]
 
-        for route in routes_summary:
+        for route in routesSummary:
             summary.append("")
+
             summary.append(
                 "Route {}: {}".format(
                     route['route'],
                     "Solved" if route['solved'] else "Unsolved"
                 )
             )
+
             summary.append("  Score: {}".format(route['score']))
             summary.append("  Reaction steps: {}".format(route['reactions']))
             summary.append("  Terminal precursors: {}".format(route['precursors']))
@@ -625,6 +705,16 @@ class ProtChemAiZynthFinder(EMProtocol):
                     route['precursors_not_in_stock']
                 )
             )
+            summary.append(
+                "  Intermediate molecules: {}".format(
+                    route['intermediates']
+                )
+            )
+            summary.append(
+                "  Intermediates in stock: {}".format(
+                    route['intermediates_in_stock']
+                )
+            )
 
         summary.extend([
             "",
@@ -634,5 +724,3 @@ class ProtChemAiZynthFinder(EMProtocol):
         ])
 
         return summary
-
-    
