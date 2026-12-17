@@ -336,9 +336,8 @@ class ProtChemAiZynthFinder(EMProtocol):
 
         jsonFile = self._getExtraPath("output.json")
 
-        with gzip.open(gzFile, 'rb') as inputFile:
-            with open(jsonFile, 'wb') as outputFile:
-                shutil.copyfileobj(inputFile, outputFile)
+        with gzip.open(gzFile, 'rb') as inputFile, open(jsonFile, 'wb') as outputFile:
+            shutil.copyfileobj(inputFile, outputFile)
 
         outputDir = os.path.abspath(self._getExtraPath())
         scriptPath = Plugin.getScriptsPath()
@@ -369,10 +368,12 @@ class ProtChemAiZynthFinder(EMProtocol):
             treesInfo = dataJson['data'][0]['trees']
 
         except FileNotFoundError:
-            raise Exception("AiZynthFinder output.json was not found.")
+            raise FileNotFoundError(
+                "AiZynthFinder output.json was not found: {}".format(jsonFile)
+            )
 
         except (KeyError, IndexError, TypeError) as e:
-            raise Exception(
+            raise ValueError(
                 "Could not find retrosynthesis routes in output.json: {}".format(e)
             )
 
@@ -489,7 +490,7 @@ class ProtChemAiZynthFinder(EMProtocol):
             ] = outputIntermediates
 
         if not routeOutputs:
-            raise Exception(
+            raise ValueError(
                 "No retrosynthesis routes with terminal precursors were found."
             )
 
