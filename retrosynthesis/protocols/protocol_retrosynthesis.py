@@ -331,8 +331,10 @@ class ProtChemAiZynthFinder(EMProtocol):
 
         gzFile = self._getExtraPath("output.json.gz")
 
-        if not os.path.exists(gzFile):
-            raise Exception("Output JSON not found: {}".format(gzFile))
+        if not os.path.isfile(gzFile):
+            raise FileNotFoundError(
+                "AiZynthFinder output JSON was not found: {}".format(gzFile)
+            )
 
         jsonFile = self._getExtraPath("output.json")
 

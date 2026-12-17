@@ -264,20 +264,24 @@ class ProtChemAiZynthFinderViewer(pwviewer.ProtocolViewer):
 
         pmlLines = []
 
+        extraDir = os.path.realpath(self.protocol._getExtraPath())
+
         for molIdx, mol in enumerate(outputSet, start=1):
 
-            extraDir = os.path.realpath(self.protocol._getExtraPath())
-            molFile = os.path.realpath(mol.getFileName())
+            fileName = 'Route{}_{}{}.sdf'.format(
+                routeIdx,
+                moleculeType.capitalize(),
+                molIdx
+            )
 
-            try:
-                isInsideExtraDir = (
-                        os.path.commonpath([extraDir, molFile]) == extraDir
-                )
-            except ValueError:
-                isInsideExtraDir = False
+            molFile = os.path.join(extraDir, fileName)
 
-            if not isInsideExtraDir or not os.path.isfile(molFile):
-                print('Warning: invalid molecule file path: {}'.format(molFile))
+            if not os.path.isfile(molFile):
+                print('Warning: molecule file not found: {}'.format(molFile))
+                continue
+
+            if os.path.realpath(mol.getFileName()) != os.path.realpath(molFile):
+                print('Warning: unexpected molecule file path: {}'.format(mol.getFileName()))
                 continue
 
             molName = re.sub(
