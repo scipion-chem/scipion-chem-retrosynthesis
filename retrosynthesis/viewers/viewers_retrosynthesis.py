@@ -239,6 +239,17 @@ class ProtChemAiZynthFinderViewer(pwviewer.ProtocolViewer):
 
     def _showMoleculesInPyMOL(self, outputName, routeIdx, moleculeType):
 
+        if type(routeIdx) is not int or routeIdx < 1:
+            raise ValueError('Invalid route index.')
+
+        fileTypes = {
+            'precursors': 'Precursor',
+            'intermediates': 'Intermediate'
+        }
+
+        if moleculeType not in fileTypes:
+            raise ValueError('Unknown molecule type: {}'.format(moleculeType))
+
         if not hasattr(self.protocol, outputName):
             raise ValueError(
                 'Output {} was not found.'.format(outputName)
@@ -249,10 +260,11 @@ class ProtChemAiZynthFinderViewer(pwviewer.ProtocolViewer):
         if outputSet is None or outputSet.getSize() == 0:
             raise ValueError(
                 'No {} molecules were found for Route {}.'.format(
-                    moleculeType,
-                    routeIdx
+                    moleculeType, routeIdx
                 )
             )
+
+        extraDir = os.path.realpath(self.protocol._getExtraPath())
 
         pmlDir = self.protocol._getExtraPath('pmls')
         os.makedirs(pmlDir, exist_ok=True)
@@ -264,30 +276,26 @@ class ProtChemAiZynthFinderViewer(pwviewer.ProtocolViewer):
 
         pmlLines = []
 
-        extraDir = os.path.realpath(self.protocol._getExtraPath())
-
         for molIdx, mol in enumerate(outputSet, start=1):
 
             fileName = 'Route{}_{}{}.sdf'.format(
                 routeIdx,
-                moleculeType.capitalize(),
+                fileTypes[moleculeType],
                 molIdx
             )
 
             molFile = os.path.join(extraDir, fileName)
 
+            # The filename is constructed from validated values,
+            # not from the molecule object's stored file path.
             if not os.path.isfile(molFile):
-                print('Warning: molecule file not found: {}'.format(molFile))
-                continue
-
-            if os.path.realpath(mol.getFileName()) != os.path.realpath(molFile):
-                print('Warning: unexpected molecule file path: {}'.format(mol.getFileName()))
+                print('Warning: molecule file not found: {}'.format(fileName))
                 continue
 
             molName = re.sub(
-                r'_+',
+                r'[^a-zA-Z0-9_]',
                 '_',
-                re.sub(r'\W+', '_', str(mol.getMolName()), flags=re.ASCII)
+                str(mol.getMolName())
             ).strip('_')
 
             if not molName:
@@ -295,8 +303,11 @@ class ProtChemAiZynthFinderViewer(pwviewer.ProtocolViewer):
 
             objectName = '{}_{}'.format(molName, molIdx)
 
+            # Escape the path for the PyMOL command.
+            pymolPath = molFile.replace('\\', '\\\\').replace('"', '\\"')
+
             pmlLines.extend([
-                'load "{}", {}'.format(molFile, objectName),
+                'load "{}", {}'.format(pymolPath, objectName),
                 'hide everything, {}'.format(objectName),
                 'show sticks, {}'.format(objectName)
             ])
