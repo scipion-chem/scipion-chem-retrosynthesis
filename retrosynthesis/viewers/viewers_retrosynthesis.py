@@ -293,9 +293,10 @@ class ProtChemAiZynthFinderViewer(pwviewer.ProtocolViewer):
                 continue
 
             molName = re.sub(
-                r'[^a-zA-Z0-9_]',
+                r'\W',
                 '_',
-                str(mol.getMolName())
+                str(mol.getMolName()),
+                flags=re.ASCII
             ).strip('_')
 
             if not molName:
